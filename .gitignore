@@ -1,0 +1,22 @@
+# Secrets & credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Dependencies, build outputs & OS noise
+node_modules/
+dist/
+build/
+.wrangler/
+.cache/
+coverage/
+.DS_Store
+*.log
+worker-configuration.d.ts

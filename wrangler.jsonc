@@ -1,0 +1,53 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "uw-housing",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2025-03-21",
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./dist/client",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "uw-housing-db",
+      "database_id": "794b1b98-edae-4db7-963b-be839e272997",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "SCRAPE_QUEUE",
+        "queue": "uw-housing-scrape-queue"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "uw-housing-scrape-queue",
+        "max_batch_size": 1,
+        "max_concurrency": 3,
+        "max_retries": 2,
+        "dead_letter_queue": "uw-housing-scrape-dlq"
+      }
+    ]
+  },
+  "triggers": {
+    "crons": ["0 * * * *"]
+  },
+  "vars": {
+    "APP_NAME": "UW Seattle Housing Alert",
+    "EMAIL_PROVIDER": "auto",
+    "ENABLE_TEST_CONTROLS": "true",
+    "FROM_EMAIL": "UW Housing Alert <onboarding@resend.dev>"
+  }
+  // V1 custom domain email binding (uncomment once a Cloudflare DNS zone is added):
+  // "send_email": [
+  //   { "name": "EMAIL" }
+  // ]
+}
