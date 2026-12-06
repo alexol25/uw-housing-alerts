@@ -5,6 +5,8 @@ import type { UserRecord } from '../../shared/types';
 import { generateId, generateRandomToken, sha256Hex } from '../crypto';
 import {
   type Env,
+  isMapTilesConfigured,
+  isTestAlertsAllowed,
   isTestControlsEnabled,
   resolveEmailProviderMode,
 } from '../env';
@@ -185,14 +187,15 @@ export function createAuthRoutes() {
     if (!user) {
       const userId = generateId('usr');
       const unsubHash = await sha256Hex(generateRandomToken(32));
+      const initialStaged = isTestAlertsAllowed(c.env, tokenRow.email) ? 1 : 0;
       await c.env.DB.prepare(
         `INSERT INTO users (
           id, email, email_verified_at, status, digest_hour_pt,
           staged_testing_enabled, staged_batch_size, staged_baseline_at,
           unsubscribe_token_hash, created_at, updated_at
-        ) VALUES (?, ?, ?, 'active', 8, 1, 3, NULL, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, 'active', 8, ?, 3, NULL, ?, ?, ?)`,
       )
-        .bind(userId, tokenRow.email, nowIso, unsubHash, nowIso, nowIso)
+        .bind(userId, tokenRow.email, nowIso, initialStaged, unsubHash, nowIso, nowIso)
         .run();
 
       // Backfill user_id on earlier magic_link outbox log for this email
@@ -243,6 +246,8 @@ export function createAuthRoutes() {
           id: user.id,
           email: user.email,
           status: user.status,
+          unsubscribed: user.status === 'unsubscribed',
+          paused: user.status === 'paused',
           staged_testing_enabled: user.staged_testing_enabled === 1,
           staged_batch_size: user.staged_batch_size,
           staged_baseline_at: user.staged_baseline_at,
@@ -278,7 +283,8 @@ export function registerMeRoute(
     const config = {
       appName: c.env.APP_NAME || 'UW Seattle Housing Alert',
       emailProviderMode: resolveEmailProviderMode(c.env),
-      testControlsEnabled: isTestControlsEnabled(c.env),
+      testControlsEnabled: isTestAlertsAllowed(c.env, user?.email),
+      mapTilesConfigured: isMapTilesConfigured(c.env),
     };
 
     if (!user) {
@@ -315,6 +321,8 @@ export function registerMeRoute(
         id: user.id,
         email: user.email,
         status: user.status,
+        unsubscribed: user.status === 'unsubscribed',
+        paused: user.status === 'paused',
         digest_hour_pt: user.digest_hour_pt,
         staged_testing_enabled: user.staged_testing_enabled === 1,
         staged_batch_size: user.staged_batch_size,

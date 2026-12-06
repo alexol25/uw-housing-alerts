@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { criteriaInputSchema } from '../../shared/schemas';
 import type { SavedCriteria } from '../../shared/types';
-import type { Env } from '../env';
+import { type Env, isTestAlertsAllowed } from '../env';
 import { computeCriteriaPreview } from '../pipeline/digestRunner';
 import {
   type AppVariables,
@@ -19,9 +19,15 @@ export function createCriteriaRoutes() {
   // GET /api/criteria
   app.get('/', async (c) => {
     const user = c.get('user')!;
+    const canTest = isTestAlertsAllowed(c.env, user.email);
+    const effectiveStaged = canTest ? user.staged_testing_enabled : 0;
     const criteria = await ensureUserCriteria(c.env.DB, user.id);
     const [preview, mutedBuildings] = await Promise.all([
-      computeCriteriaPreview(c.env.DB, criteria, user),
+      computeCriteriaPreview(c.env.DB, criteria, {
+        id: user.id,
+        staged_testing_enabled: effectiveStaged,
+        staged_batch_size: user.staged_batch_size,
+      }),
       resolveMutedBuildings(c.env.DB, criteria.muted_building_ids),
     ]);
     return c.json({
@@ -30,7 +36,7 @@ export function createCriteriaRoutes() {
       preview,
       user: {
         status: user.status,
-        staged_testing_enabled: user.staged_testing_enabled === 1,
+        staged_testing_enabled: effectiveStaged === 1,
         staged_batch_size: user.staged_batch_size,
         staged_baseline_at: user.staged_baseline_at,
       },
@@ -116,9 +122,10 @@ export function createCriteriaRoutes() {
       )
       .run();
 
-    let stagedEnabled = user.staged_testing_enabled;
+    const canTest = isTestAlertsAllowed(c.env, user.email);
+    let stagedEnabled = canTest ? user.staged_testing_enabled : 0;
     let stagedBatchSize = user.staged_batch_size;
-    if (d.staged_testing_enabled !== undefined || d.staged_batch_size !== undefined) {
+    if (canTest && (d.staged_testing_enabled !== undefined || d.staged_batch_size !== undefined)) {
       stagedEnabled =
         d.staged_testing_enabled !== undefined
           ? d.staged_testing_enabled
@@ -198,15 +205,19 @@ export function createCriteriaRoutes() {
       updated_at: existing.updated_at,
     };
 
+    const canTest = isTestAlertsAllowed(c.env, user.email);
     const preview = await computeCriteriaPreview(c.env.DB, candidate, {
       id: user.id,
-      staged_testing_enabled:
-        d.staged_testing_enabled !== undefined
+      staged_testing_enabled: canTest
+        ? d.staged_testing_enabled !== undefined
           ? d.staged_testing_enabled
             ? 1
             : 0
-          : user.staged_testing_enabled,
-      staged_batch_size: d.staged_batch_size ?? user.staged_batch_size,
+          : user.staged_testing_enabled
+        : 0,
+      staged_batch_size: canTest
+        ? (d.staged_batch_size ?? user.staged_batch_size)
+        : user.staged_batch_size,
     });
 
     return c.json({ preview });

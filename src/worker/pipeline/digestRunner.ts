@@ -8,7 +8,7 @@ import type {
   UserRecord,
 } from '../../shared/types';
 import { generateId, sha256Hex, signActionToken } from '../crypto';
-import { type Env, resolveAppSecret } from '../env';
+import { type Env, isTestAlertsAllowed, resolveAppSecret } from '../env';
 import { sendAndLogEmail } from '../email/provider';
 import { renderDigestEmail } from '../email/template';
 import { computeZeroMatchHint, matchListingsForCriteria } from './matcher';
@@ -213,7 +213,7 @@ export async function dispatchAlertForUser(
 ): Promise<AlertDispatchResult> {
   const nowIso = options.nowIso ?? new Date().toISOString();
 
-  if (options.mode === 'daily_cron' && user.status !== 'active') {
+  if (user.status === 'unsubscribed' || (options.mode === 'daily_cron' && user.status !== 'active')) {
     return {
       sent: false,
       reason: 'user_not_active',
@@ -240,9 +240,14 @@ export async function dispatchAlertForUser(
 
   let unsentMatches = allMatches.filter((m) => !notifiedIds.has(m.listing.id));
 
-  // In daily cron mode, if user has staged_testing_enabled, only include listings
+  // Only users on the Test Alerts allowlist participate in staged testing mode.
+  // Normal users always receive standard daily digests (up to 15 new matches) without being trapped in a staged pool.
+  const isStagedUser =
+    user.staged_testing_enabled === 1 && isTestAlertsAllowed(env, user.email);
+
+  // In daily cron mode, if allowlisted test user has staged_testing_enabled, only include listings
   // newly discovered AFTER staged_baseline_at so overnight cron never dumps held-back test matches!
-  if (options.mode === 'daily_cron' && user.staged_testing_enabled === 1) {
+  if (options.mode === 'daily_cron' && isStagedUser) {
     if (user.staged_baseline_at) {
       unsentMatches = unsentMatches.filter(
         (m) => m.listing.first_seen_at > user.staged_baseline_at!,
@@ -268,7 +273,7 @@ export async function dispatchAlertForUser(
   const batchCap =
     options.mode === 'initial' || options.mode === 'simulate'
       ? Math.max(1, options.batchSizeOverride ?? user.staged_batch_size ?? 3)
-      : user.staged_testing_enabled === 1
+      : isStagedUser
         ? Math.max(1, user.staged_batch_size ?? 3)
         : 15;
 
@@ -370,8 +375,8 @@ export async function dispatchAlertForUser(
       .run();
   }
 
-  // Record staged_baseline_at on initial alert (or first cron staged alert)
-  if (options.mode === 'initial' || (!user.staged_baseline_at && user.staged_testing_enabled === 1)) {
+  // Record staged_baseline_at on initial alert (or first cron staged alert for allowlisted test users)
+  if (options.mode === 'initial' || (!user.staged_baseline_at && isStagedUser)) {
     await env.DB.prepare(
       `UPDATE users SET staged_baseline_at = ?, updated_at = ? WHERE id = ?`,
     )

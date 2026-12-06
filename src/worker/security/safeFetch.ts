@@ -33,7 +33,7 @@ const ALLOWED_GEOCODE_HOSTS = new Set<string>([
 const ALLOWED_EMAIL_HOSTS = new Set<string>(['api.resend.com', 'api.brevo.com']);
 
 const DEFAULT_USER_AGENT =
-  'UWHousingAlertBot/1.0 (+https://uw-housing.wa-civic.workers.dev; student housing research)';
+  'UWHousingAlertBot/1.0 (+https://uw-housing.org; student housing research)';
 
 export function isUrlAllowed(url: string, category: FetchCategory): boolean {
   let parsed: URL;

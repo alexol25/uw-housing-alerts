@@ -6,6 +6,10 @@
   "observability": {
     "enabled": true
   },
+  "routes": [
+    { "pattern": "uw-housing.org", "custom_domain": true },
+    { "pattern": "www.uw-housing.org", "custom_domain": true }
+  ],
   "assets": {
     "directory": "./dist/client",
     "binding": "ASSETS",
@@ -42,12 +46,12 @@
   },
   "vars": {
     "APP_NAME": "UW Seattle Housing Alert",
-    "EMAIL_PROVIDER": "auto",
+    "APP_URL": "https://uw-housing.org",
+    "EMAIL_PROVIDER": "cloudflare",
     "ENABLE_TEST_CONTROLS": "true",
-    "FROM_EMAIL": "UW Housing Alert <onboarding@resend.dev>"
-  }
-  // V1 custom domain email binding (uncomment once a Cloudflare DNS zone is added):
-  // "send_email": [
-  //   { "name": "EMAIL" }
-  // ]
+    "FROM_EMAIL": "UW Housing Alerts <alerts@uw-housing.org>"
+  },
+  "send_email": [
+    { "name": "EMAIL" }
+  ]
 }

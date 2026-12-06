@@ -3,9 +3,10 @@ import { ApiError, api, getSafeSameOriginVerifyUrl, maskEmail } from '../api';
 
 interface SignInViewProps {
   initialNotice?: string | null;
+  onBrowseListings?: () => void;
 }
 
-export function SignInView({ initialNotice }: SignInViewProps) {
+export function SignInView({ initialNotice, onBrowseListings }: SignInViewProps) {
   const emailId = useId();
   const errorId = useId();
 
@@ -158,6 +159,18 @@ export function SignInView({ initialNotice }: SignInViewProps) {
               className="w-full min-h-[40px] px-3 py-2 text-sm text-[#71717a] hover:text-[#18181b] transition-colors cursor-pointer"
             >
               Use another email
+            </button>
+          </div>
+        )}
+
+        {onBrowseListings && (
+          <div className="mt-5 pt-4 border-t border-[#e4e4e7]">
+            <button
+              type="button"
+              onClick={onBrowseListings}
+              className="w-full min-h-[38px] px-3 py-1.5 text-sm text-[#71717a] hover:text-[#18181b] transition-colors cursor-pointer"
+            >
+              Browse listings
             </button>
           </div>
         )}

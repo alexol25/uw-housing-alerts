@@ -7,17 +7,20 @@ import type {
   MutedBuilding,
   PricingMode,
   SavedCriteria,
+  UserStatus,
 } from '../../shared/types';
 import {
   UW_CAMPUS_ANCHORS,
   UW_MICRO_ZONES,
   getUwQuarterPresets,
 } from '../../shared/uwGeo';
-import { ApiError, type PreviewCount, api } from '../api';
+import { ApiError, type AuthUser, type PreviewCount, api } from '../api';
 
 interface CriteriaTabProps {
   initialCriteria: SavedCriteria;
   mutedBuildings: MutedBuilding[];
+  userStatus: UserStatus;
+  testControlsEnabled?: boolean;
   onSaved: (
     criteria: SavedCriteria,
     preview: PreviewCount,
@@ -27,6 +30,8 @@ interface CriteriaTabProps {
     mutedBuildingIds: string[],
     mutedBuildings: MutedBuilding[],
   ) => void;
+  onUserUpdated: (user: AuthUser) => void;
+  onAccountDeleted: () => void;
 }
 
 const WHOLE_UNIT_TYPES: { id: HousingType; label: string }[] = [
@@ -191,8 +196,12 @@ function buildPayload(draft: DraftCriteria): { payload: CriteriaInput | null; va
 export function CriteriaTab({
   initialCriteria,
   mutedBuildings,
+  userStatus,
+  testControlsEnabled = false,
   onSaved,
   onMutedBuildingsChange,
+  onUserUpdated,
+  onAccountDeleted,
 }: CriteriaTabProps) {
   const maxRentId = useId();
   const minRentId = useId();
@@ -208,6 +217,11 @@ export function CriteriaTab({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [unmutingId, setUnmutingId] = useState<string | null>(null);
+  const [accountConfirm, setAccountConfirm] = useState<'cancel' | 'delete' | null>(null);
+  const [accountBusy, setAccountBusy] = useState<'cancel' | 'resubscribe' | 'delete' | null>(
+    null,
+  );
+  const [accountError, setAccountError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -371,6 +385,48 @@ export function CriteriaTab({
     }
   };
 
+  const handleCancelSubscription = async () => {
+    setAccountBusy('cancel');
+    setAccountError(null);
+    try {
+      const res = await api.unsubscribeAccount();
+      setAccountConfirm(null);
+      onUserUpdated(res.user);
+    } catch (err) {
+      setAccountError(
+        err instanceof ApiError ? err.message : 'Unable to cancel subscription.',
+      );
+    } finally {
+      setAccountBusy(null);
+    }
+  };
+
+  const handleResubscribe = async () => {
+    setAccountBusy('resubscribe');
+    setAccountError(null);
+    try {
+      const res = await api.resubscribeAccount();
+      setAccountConfirm(null);
+      onUserUpdated(res.user);
+    } catch (err) {
+      setAccountError(err instanceof ApiError ? err.message : 'Unable to resubscribe.');
+    } finally {
+      setAccountBusy(null);
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    setAccountBusy('delete');
+    setAccountError(null);
+    try {
+      await api.deleteAccount();
+      onAccountDeleted();
+    } catch (err) {
+      setAccountError(err instanceof ApiError ? err.message : 'Unable to delete account.');
+      setAccountBusy(null);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!payload) {
@@ -403,16 +459,20 @@ export function CriteriaTab({
   const previewSummary = useMemo(() => {
     if (!preview) return previewLoading ? 'Checking matches…' : '—';
     const base = `${preview.totalMatches} ${preview.totalMatches === 1 ? 'match' : 'matches'}`;
-    if (preview.totalMatches === 0) return base;
+    if (preview.totalMatches === 0 || !testControlsEnabled) return base;
     if (preview.alreadySentCount > 0) {
       return `${base} · ${preview.alreadySentCount} sent, ${preview.remainingUnsentCount} staged`;
     }
     return `${base} · ${preview.initialBatchCount} initial, ${preview.heldBackAfterInitial} staged`;
-  }, [preview, previewLoading]);
+  }, [preview, previewLoading, testControlsEnabled]);
 
   return (
     <form onSubmit={handleSubmit} method="post" noValidate className="pb-24">
       <div className="max-w-2xl mx-auto space-y-6">
+        <p className="text-sm text-[#71717a]">
+          Any newly found housing matching the criteria below will be emailed to you automatically each day.
+        </p>
+
         {/* Pricing mode */}
         <fieldset className="bg-white border border-[#e4e4e7] rounded-lg p-4 sm:p-5 space-y-5">
           <legend className="visually-hidden">Rent and unit types</legend>
@@ -907,6 +967,117 @@ export function CriteriaTab({
             </ul>
           </section>
         )}
+
+        {/* Minimal hairline Subscription & Account footer */}
+        <section className="pt-4 border-t border-[#e4e4e7] space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs">
+              <h2 className="font-medium text-[#18181b]">Subscription</h2>
+              <span className="text-[#71717a]">
+                {userStatus === 'unsubscribed'
+                  ? 'Canceled'
+                  : userStatus === 'paused'
+                    ? 'Paused'
+                    : 'Active'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {userStatus === 'unsubscribed' ? (
+                <button
+                  type="button"
+                  disabled={accountBusy !== null}
+                  onClick={() => void handleResubscribe()}
+                  className="min-h-[34px] px-3 py-1 text-xs font-medium text-white bg-[#18181b] hover:bg-[#27272a] disabled:opacity-50 rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed"
+                >
+                  {accountBusy === 'resubscribe' ? 'Resubscribing…' : 'Resubscribe'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={accountBusy !== null}
+                  onClick={() =>
+                    setAccountConfirm((prev) => (prev === 'cancel' ? null : 'cancel'))
+                  }
+                  className="min-h-[34px] px-3 py-1 text-xs font-medium text-[#18181b] bg-white hover:bg-[#f4f4f5] border border-[#d4d4d8] disabled:opacity-50 rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed"
+                >
+                  Cancel subscription
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={accountBusy !== null}
+                onClick={() =>
+                  setAccountConfirm((prev) => (prev === 'delete' ? null : 'delete'))
+                }
+                className="min-h-[34px] px-2.5 py-1 text-xs text-[#71717a] hover:text-[#18181b] disabled:opacity-50 rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed"
+              >
+                Delete account
+              </button>
+            </div>
+          </div>
+
+          <p className="text-xs text-[#71717a]">
+            Canceling your subscription stops all email notifications immediately. Your saved criteria are kept, and you can resubscribe at any time.
+          </p>
+
+          {accountConfirm === 'cancel' && (
+            <div className="p-3 bg-white border border-[#d4d4d8] rounded-md flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs text-[#18181b]">Stop email alerts?</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={accountBusy !== null}
+                  onClick={() => setAccountConfirm(null)}
+                  className="min-h-[32px] px-2.5 text-xs text-[#71717a] hover:text-[#18181b] cursor-pointer"
+                >
+                  Keep
+                </button>
+                <button
+                  type="button"
+                  disabled={accountBusy !== null}
+                  onClick={() => void handleCancelSubscription()}
+                  className="min-h-[32px] px-3 text-xs font-medium text-white bg-[#18181b] hover:bg-[#27272a] disabled:opacity-50 rounded cursor-pointer"
+                >
+                  {accountBusy === 'cancel' ? 'Canceling…' : 'Confirm cancel'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {accountConfirm === 'delete' && (
+            <div className="p-3 bg-white border border-[#d4d4d8] rounded-md flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs text-[#18181b]">
+                Permanently delete account and saved criteria?
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={accountBusy !== null}
+                  onClick={() => setAccountConfirm(null)}
+                  className="min-h-[32px] px-2.5 text-xs text-[#71717a] hover:text-[#18181b] cursor-pointer"
+                >
+                  Keep
+                </button>
+                <button
+                  type="button"
+                  disabled={accountBusy !== null}
+                  onClick={() => void handleDeleteAccount()}
+                  className="min-h-[32px] px-3 text-xs font-medium text-white bg-[#18181b] hover:bg-[#27272a] disabled:opacity-50 rounded cursor-pointer"
+                >
+                  {accountBusy === 'delete' ? 'Deleting…' : 'Confirm delete'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {accountError && (
+            <p role="alert" className="text-xs text-[#b91c1c]">
+              {accountError}
+            </p>
+          )}
+        </section>
       </div>
 
       {/* Sticky bottom live preview & Save bar */}

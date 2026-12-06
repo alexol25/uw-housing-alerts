@@ -60,7 +60,7 @@ Create a local `.dev.vars` from `.env.example` (never commit `.dev.vars`):
 cp .env.example .dev.vars
 ```
 
-Generate a local `APP_SECRET` (optional locally; required in production) and add it to `.dev.vars`:
+Generate a local `APP_SECRET` (optional locally; required in production) and add it to `.dev.vars` along with `CARTO_API_KEY` if you want to enable interactive CARTO map tiles locally:
 
 ```bash
 openssl rand -hex 32
@@ -117,6 +117,9 @@ npx wrangler secret put RESEND_API_KEY
 
 # Optional: Cloudflare Turnstile bot protection
 npx wrangler secret put TURNSTILE_SECRET_KEY
+
+# Optional (recommended for interactive property map): CARTO Basemaps API key
+npx wrangler secret put CARTO_API_KEY
 ```
 
 ### 4. Build & Deploy

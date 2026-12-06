@@ -5,11 +5,28 @@ import { type Env, resolveAppSecret } from '../env';
 import { computeCriteriaPreview } from '../pipeline/digestRunner';
 import {
   type AppVariables,
+  clearAuthCookies,
   ensureUserCriteria,
   requireAuth,
   requireCsrf,
   resolveMutedBuildings,
 } from './session';
+import type { UserRecord } from '../../shared/types';
+
+function serializeAccountUser(user: UserRecord, statusOverride?: UserRecord['status']) {
+  const status = statusOverride ?? user.status;
+  return {
+    id: user.id,
+    email: user.email,
+    status,
+    unsubscribed: status === 'unsubscribed',
+    paused: status === 'paused',
+    digest_hour_pt: user.digest_hour_pt,
+    staged_testing_enabled: user.staged_testing_enabled === 1,
+    staged_batch_size: user.staged_batch_size,
+    staged_baseline_at: user.staged_baseline_at,
+  };
+}
 
 function renderConfirmHtml(params: {
   title: string;
@@ -395,6 +412,36 @@ export function registerUnsubscribeRoutes(
     });
   });
 
+  // POST /api/account/unsubscribe — In-app subscription cancellation (keeps session so user can resubscribe or delete account)
+  app.post('/api/account/unsubscribe', requireAuth, requireCsrf, async (c) => {
+    const user = c.get('user')!;
+    await c.env.DB.prepare(
+      `UPDATE users SET status = 'unsubscribed', updated_at = ? WHERE id = ?`,
+    )
+      .bind(new Date().toISOString(), user.id)
+      .run();
+    return c.json({
+      ok: true,
+      status: 'unsubscribed',
+      user: serializeAccountUser(user, 'unsubscribed'),
+    });
+  });
+
+  // POST /api/account/resubscribe — Re-enables email alerts for a canceled or paused account
+  app.post('/api/account/resubscribe', requireAuth, requireCsrf, async (c) => {
+    const user = c.get('user')!;
+    await c.env.DB.prepare(
+      `UPDATE users SET status = 'active', updated_at = ? WHERE id = ?`,
+    )
+      .bind(new Date().toISOString(), user.id)
+      .run();
+    return c.json({
+      ok: true,
+      status: 'active',
+      user: serializeAccountUser(user, 'active'),
+    });
+  });
+
   // POST /api/account/resume — Authenticated endpoint to resume paused/unsubscribed alerts
   app.post('/api/account/resume', requireAuth, requireCsrf, async (c) => {
     const user = c.get('user')!;
@@ -403,6 +450,38 @@ export function registerUnsubscribeRoutes(
     )
       .bind(new Date().toISOString(), user.id)
       .run();
-    return c.json({ ok: true, status: 'active' });
+    return c.json({
+      ok: true,
+      status: 'active',
+      user: serializeAccountUser(user, 'active'),
+    });
+  });
+
+  // DELETE /api/account — Permanently deletes user and all child records in FK-safe order
+  app.delete('/api/account', requireAuth, requireCsrf, async (c) => {
+    const user = c.get('user')!;
+    await c.env.DB.prepare('DELETE FROM notifications_sent WHERE user_id = ?')
+      .bind(user.id)
+      .run();
+    await c.env.DB.prepare(
+      'DELETE FROM email_outbox_log WHERE user_id = ? OR recipient_email = ?',
+    )
+      .bind(user.id, user.email)
+      .run();
+    await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?')
+      .bind(user.id)
+      .run();
+    await c.env.DB.prepare('DELETE FROM saved_criteria WHERE user_id = ?')
+      .bind(user.id)
+      .run();
+    await c.env.DB.prepare('DELETE FROM auth_tokens WHERE email = ?')
+      .bind(user.email)
+      .run();
+    await c.env.DB.prepare('DELETE FROM users WHERE id = ?')
+      .bind(user.id)
+      .run();
+
+    clearAuthCookies(c);
+    return c.json({ ok: true });
   });
 }

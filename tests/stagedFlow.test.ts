@@ -83,6 +83,7 @@ describe('End-to-End Staged Testing Flow, Auth, CSRF, Outbox & RFC 8058 Unsubscr
       APP_URL: 'https://uw-housing.test',
       EMAIL_PROVIDER: 'outbox_only',
       ENABLE_TEST_CONTROLS: 'true',
+      TEST_ALERTS_ALLOWED_EMAILS: 'husky.tester@uw.edu',
     };
     const app = createApp();
 
@@ -335,6 +336,7 @@ describe('End-to-End Staged Testing Flow, Auth, CSRF, Outbox & RFC 8058 Unsubscr
       APP_URL: 'https://uw-housing.test',
       EMAIL_PROVIDER: 'outbox_only',
       ENABLE_TEST_CONTROLS: 'true',
+      TEST_ALERTS_ALLOWED_EMAILS: 'user.a@uw.edu, user.b@uw.edu',
     };
     const app = createApp();
 
@@ -406,6 +408,7 @@ describe('End-to-End Staged Testing Flow, Auth, CSRF, Outbox & RFC 8058 Unsubscr
       APP_URL: 'https://uw-housing.test',
       EMAIL_PROVIDER: 'outbox_only',
       ENABLE_TEST_CONTROLS: 'true',
+      TEST_ALERTS_ALLOWED_EMAILS: 'mute.tester@uw.edu',
     };
     const app = createApp();
 
@@ -558,5 +561,118 @@ describe('End-to-End Staged Testing Flow, Auth, CSRF, Outbox & RFC 8058 Unsubscr
     expect(putExplicitJson.mutedBuildings).toEqual([
       { id: 'bld_missing_row', name: null, address: 'bld_missing_row' },
     ]);
+  });
+
+  it('enforces TEST_ALERTS_ALLOWED_EMAILS fail-closed access control while letting normal users receive standard daily digests', async () => {
+    const { db } = createTestD1();
+    await seedRealShapedListings(db, 6);
+
+    const envWithAllowlist: Env = {
+      DB: db,
+      APP_SECRET: 'test-secret-key-for-vitest-32-bytes-minimum-length',
+      APP_URL: 'https://uw-housing.test',
+      EMAIL_PROVIDER: 'outbox_only',
+      ENABLE_TEST_CONTROLS: 'true',
+      TEST_ALERTS_ALLOWED_EMAILS: ' Admin.One@uw.edu , second.admin@example.com ',
+    };
+    const envNoAllowlist: Env = {
+      ...envWithAllowlist,
+      TEST_ALERTS_ALLOWED_EMAILS: undefined,
+    };
+    const app = createApp();
+
+    const signIn = async (email: string, env: Env) => {
+      const mRes = await app.request(
+        'https://uw-housing.test/api/auth/magic-link',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email }),
+        },
+        env,
+      );
+      const { devVerifyUrl } = (await mRes.json()) as { devVerifyUrl: string };
+      const vRes = await app.request(`${devVerifyUrl}&format=json`, { method: 'GET' }, env);
+      const c = extractCookies(vRes);
+      return {
+        Cookie: cookieHeader(c),
+        'X-CSRF-Token': c['uw_csrf']!,
+        'Content-Type': 'application/json',
+      };
+    };
+
+    const adminHeaders = await signIn('admin.one@uw.edu', envWithAllowlist);
+    const normalHeaders = await signIn('regular.student@uw.edu', envWithAllowlist);
+
+    // 1. Allowlisted user gets testControlsEnabled=true and 200 on /api/test/status & /api/sources/health
+    const adminMe = (await (
+      await app.request('https://uw-housing.test/api/me', { headers: adminHeaders }, envWithAllowlist)
+    ).json()) as { config: { testControlsEnabled: boolean } };
+    expect(adminMe.config.testControlsEnabled).toBe(true);
+
+    const adminStatus = await app.request(
+      'https://uw-housing.test/api/test/status',
+      { headers: adminHeaders },
+      envWithAllowlist,
+    );
+    expect(adminStatus.status).toBe(200);
+
+    const adminHealth = await app.request(
+      'https://uw-housing.test/api/sources/health',
+      { headers: adminHeaders },
+      envWithAllowlist,
+    );
+    expect(adminHealth.status).toBe(200);
+
+    // 2. Non-allowlisted authenticated user gets testControlsEnabled=false and 403 on ALL test/health endpoints
+    const normalMe = (await (
+      await app.request('https://uw-housing.test/api/me', { headers: normalHeaders }, envWithAllowlist)
+    ).json()) as { config: { testControlsEnabled: boolean } };
+    expect(normalMe.config.testControlsEnabled).toBe(false);
+
+    const forbiddenChecks: Array<{ method: string; path: string; body?: string }> = [
+      { method: 'GET', path: '/api/test/status' },
+      { method: 'GET', path: '/api/sources/health' },
+      { method: 'POST', path: '/api/test/settings', body: JSON.stringify({ staged_batch_size: 4 }) },
+      { method: 'POST', path: '/api/test/send-initial-alert' },
+      { method: 'POST', path: '/api/test/simulate-new-listings' },
+      { method: 'POST', path: '/api/test/run-scrape', body: JSON.stringify({ sourceId: 'jonah:them' }) },
+      { method: 'POST', path: '/api/test/reset-alerts' },
+    ];
+
+    for (const req of forbiddenChecks) {
+      const res = await app.request(
+        `https://uw-housing.test${req.path}`,
+        { method: req.method, headers: normalHeaders, body: req.body },
+        envWithAllowlist,
+      );
+      expect(res.status).toBe(403);
+    }
+
+    // 3. Missing TEST_ALERTS_ALLOWED_EMAILS fails closed (403 even for admin!)
+    const failClosedMe = (await (
+      await app.request('https://uw-housing.test/api/me', { headers: adminHeaders }, envNoAllowlist)
+    ).json()) as { config: { testControlsEnabled: boolean } };
+    expect(failClosedMe.config.testControlsEnabled).toBe(false);
+
+    const failClosedStatus = await app.request(
+      'https://uw-housing.test/api/test/status',
+      { headers: adminHeaders },
+      envNoAllowlist,
+    );
+    expect(failClosedStatus.status).toBe(403);
+
+    // 4. Normal (non-allowlisted) user receives ALL 6 matching listings in daily cron (not stuck in 3-item staged mode!)
+    const cronRes = await runDailyDigestForAllUsers(envWithAllowlist, 'https://uw-housing.test', {
+      nowIso: '2026-05-02T15:00:00.000Z',
+    });
+    expect(cronRes.emailsSent).toBe(2); // 1 for admin (staged cap 3), 1 for regular student (all 6!)
+
+    const normalOutbox = (await (
+      await app.request('https://uw-housing.test/api/outbox', { headers: normalHeaders }, envWithAllowlist)
+    ).json()) as { emails: Array<{ email_type: string; match_count: number; held_back_count: number }> };
+    const normalDigest = normalOutbox.emails.find((e) => e.email_type === 'daily_digest');
+    expect(normalDigest?.match_count).toBe(6);
+    expect(normalDigest?.held_back_count).toBe(0);
   });
 });

@@ -1,9 +1,17 @@
 import type { CriteriaInput } from '../shared/schemas';
 import type {
+  CampusAnchorId,
   EmailProviderMode,
+  HousingType,
+  MicroZone,
   MutedBuilding,
   OutboxEmailDetail,
   OutboxEmailSummary,
+  PublicListingsResponse,
+  PublicListingsSort,
+  PublicMoveInPreset,
+  PublicPricingMode,
+  PublicPublishedPreset,
   SavedCriteria,
   SourceHealthItem,
   UserStatus,
@@ -13,16 +21,51 @@ export interface AuthUser {
   id: string;
   email: string;
   status: UserStatus;
+  unsubscribed: boolean;
+  paused: boolean;
   digest_hour_pt?: number;
   staged_testing_enabled: boolean;
   staged_batch_size: number;
   staged_baseline_at: string | null;
 }
 
+export interface AccountStatusResponse {
+  ok: boolean;
+  status: UserStatus;
+  user: AuthUser;
+}
+
+export interface PublicListingsParams {
+  pricing_mode?: PublicPricingMode;
+  min_rent?: number | null;
+  max_rent?: number | null;
+  housing_types?: HousingType[];
+  anchor_id?: CampusAnchorId;
+  max_distance_miles?: number | null;
+  move_in_preset?: PublicMoveInPreset;
+  published_preset?: PublicPublishedPreset;
+  published_from?: string;
+  published_to?: string;
+  laundry?: 'any' | 'in_building' | 'in_unit';
+  furnished?: 'any' | 'required' | 'unfurnished_only';
+  cats_ok?: boolean;
+  dogs_ok?: boolean;
+  ac_required?: boolean;
+  parking_required?: boolean;
+  include_mfte?: boolean;
+  include_call_for_price?: boolean;
+  excluded_micro_zones?: MicroZone[];
+  q?: string;
+  sort?: PublicListingsSort;
+  limit?: number;
+  offset?: number;
+}
+
 export interface AppConfig {
   appName: string;
   emailProviderMode: EmailProviderMode;
   testControlsEnabled: boolean;
+  mapTilesConfigured?: boolean;
 }
 
 export interface MeResponse {
@@ -186,9 +229,10 @@ function getCsrfToken(): string | null {
 async function apiFetch<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PUT';
+    method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
     body?: unknown;
     signal?: AbortSignal;
+    credentials?: RequestCredentials;
     skipUnauthorizedRedirect?: boolean;
   } = {},
 ): Promise<T> {
@@ -201,7 +245,7 @@ async function apiFetch<T>(
     headers['Content-Type'] = 'application/json';
   }
 
-  if (method === 'POST' || method === 'PUT') {
+  if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
     const csrf = getCsrfToken();
     if (csrf) {
       headers['X-CSRF-Token'] = csrf;
@@ -210,7 +254,7 @@ async function apiFetch<T>(
 
   const res = await fetch(path, {
     method,
-    credentials: 'include',
+    credentials: options.credentials ?? 'include',
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     signal: options.signal,
@@ -291,7 +335,78 @@ export function formatRelativeTime(iso: string | null): string {
   return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
+/**
+ * Validates that an external listing URL strictly uses http:// or https://.
+ */
+export function getSafeExternalHttpUrl(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith('https://') && !trimmed.startsWith('http://')) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function buildPublicListingsQuery(params: PublicListingsParams): string {
+  const sp = new URLSearchParams();
+  if (params.pricing_mode && params.pricing_mode !== 'all') {
+    sp.set('pricing_mode', params.pricing_mode);
+  }
+  if (params.min_rent != null) sp.set('min_rent', String(params.min_rent));
+  if (params.max_rent != null) sp.set('max_rent', String(params.max_rent));
+  if (params.housing_types && params.housing_types.length > 0) {
+    sp.set('housing_types', params.housing_types.join(','));
+  }
+  if (params.anchor_id) sp.set('anchor_id', params.anchor_id);
+  if (params.max_distance_miles != null) {
+    sp.set('max_distance_miles', String(params.max_distance_miles));
+  }
+  if (params.move_in_preset && params.move_in_preset !== 'any') {
+    sp.set('move_in_preset', params.move_in_preset);
+  }
+  if (params.published_preset && params.published_preset !== 'any') {
+    sp.set('published_preset', params.published_preset);
+  }
+  if (params.published_preset === 'custom') {
+    if (params.published_from && params.published_from.trim()) {
+      sp.set('published_from', params.published_from.trim());
+    }
+    if (params.published_to && params.published_to.trim()) {
+      sp.set('published_to', params.published_to.trim());
+    }
+  }
+  if (params.laundry && params.laundry !== 'any') sp.set('laundry', params.laundry);
+  if (params.furnished && params.furnished !== 'any') sp.set('furnished', params.furnished);
+  if (params.cats_ok) sp.set('cats_ok', '1');
+  if (params.dogs_ok) sp.set('dogs_ok', '1');
+  if (params.ac_required) sp.set('ac_required', '1');
+  if (params.parking_required) sp.set('parking_required', '1');
+  if (params.include_mfte === false) sp.set('include_mfte', '0');
+  if (params.include_call_for_price === false) sp.set('include_call_for_price', '0');
+  if (params.excluded_micro_zones && params.excluded_micro_zones.length > 0) {
+    sp.set('excluded_micro_zones', params.excluded_micro_zones.join(','));
+  }
+  if (params.q && params.q.trim()) sp.set('q', params.q.trim());
+  if (params.sort) sp.set('sort', params.sort);
+  if (params.limit != null) sp.set('limit', String(params.limit));
+  if (params.offset != null && params.offset > 0) sp.set('offset', String(params.offset));
+  const qs = sp.toString();
+  return qs ? `/api/listings?${qs}` : '/api/listings';
+}
+
 export const api = {
+  getPublicListings: (params: PublicListingsParams = {}, signal?: AbortSignal) =>
+    apiFetch<PublicListingsResponse>(buildPublicListingsQuery(params), {
+      method: 'GET',
+      credentials: 'omit',
+      skipUnauthorizedRedirect: true,
+      signal,
+    }),
+
   getMe: () => apiFetch<MeResponse>('/api/me', { skipUnauthorizedRedirect: true }),
 
   requestMagicLink: (email: string) =>
@@ -307,8 +422,23 @@ export const api = {
     }),
 
   resumeAccount: () =>
-    apiFetch<{ ok: boolean; status: UserStatus }>('/api/account/resume', {
+    apiFetch<AccountStatusResponse>('/api/account/resume', {
       method: 'POST',
+    }),
+
+  unsubscribeAccount: () =>
+    apiFetch<AccountStatusResponse>('/api/account/unsubscribe', {
+      method: 'POST',
+    }),
+
+  resubscribeAccount: () =>
+    apiFetch<AccountStatusResponse>('/api/account/resubscribe', {
+      method: 'POST',
+    }),
+
+  deleteAccount: () =>
+    apiFetch<{ ok: boolean }>('/api/account', {
+      method: 'DELETE',
     }),
 
   getCriteria: () => apiFetch<CriteriaResponse>('/api/criteria'),

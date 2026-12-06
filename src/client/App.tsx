@@ -9,15 +9,17 @@ import {
   setCsrfToken,
   setUnauthorizedHandler,
 } from './api';
+import { BrowseTab } from './components/BrowseTab';
 import { CriteriaTab } from './components/CriteriaTab';
 import { OutboxTab } from './components/OutboxTab';
 import { SignInView } from './components/SignInView';
 import { TestAlertsTab } from './components/TestAlertsTab';
 
-type TabId = 'criteria' | 'test' | 'outbox';
+type TabId = 'browse' | 'criteria' | 'test' | 'outbox';
 
 const TAB_TITLES: Record<TabId, string> = {
-  criteria: 'Criteria · UW Housing Alerts',
+  browse: 'Browse · UW Housing Alerts',
+  criteria: 'New Housing Alert · UW Housing Alerts',
   test: 'Test Alerts · UW Housing Alerts',
   outbox: 'Outbox · UW Housing Alerts',
 };
@@ -29,9 +31,10 @@ export function App() {
   const [mutedBuildings, setMutedBuildings] = useState<MutedBuilding[]>([]);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>('criteria');
+  const [showSignIn, setShowSignIn] = useState(false);
   const [outboxFocusId, setOutboxFocusId] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
-  const [resuming, setResuming] = useState(false);
+  const [statusBusy, setStatusBusy] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
 
   const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
@@ -42,12 +45,13 @@ export function App() {
     setCriteria(null);
     setMutedBuildings([]);
     setOutboxFocusId(null);
-    if (notice) setAuthNotice(notice);
+    setAuthNotice(notice ?? null);
   }, []);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
       clearClientSession('Session expired. Sign in again.');
+      setShowSignIn(true);
     });
     return () => setUnauthorizedHandler(null);
   }, [clearClientSession]);
@@ -66,6 +70,8 @@ export function App() {
           setCriteria(res.criteria);
           setMutedBuildings(res.mutedBuildings ?? []);
           setAuthNotice(null);
+          setShowSignIn(false);
+          setActiveTab('criteria');
         } else {
           setCsrfToken(null);
           setUser(null);
@@ -76,6 +82,7 @@ export function App() {
         if (!cancelled) {
           setUser(null);
           setCriteria(null);
+          setMutedBuildings([]);
         }
       } finally {
         if (!cancelled) {
@@ -93,22 +100,38 @@ export function App() {
     };
   }, []);
 
+  const testControlsEnabled = config?.testControlsEnabled === true;
+
   const tabs = useMemo(() => {
-    const list: { id: TabId; label: string }[] = [{ id: 'criteria', label: 'Criteria' }];
-    if (config?.testControlsEnabled !== false) {
+    const list: { id: TabId; label: string }[] = [
+      { id: 'browse', label: 'Browse' },
+      { id: 'criteria', label: 'New Housing Alert' },
+    ];
+    if (testControlsEnabled) {
       list.push({ id: 'test', label: 'Test Alerts' });
     }
     list.push({ id: 'outbox', label: 'Outbox' });
     return list;
-  }, [config?.testControlsEnabled]);
+  }, [testControlsEnabled]);
+
+  const resolvedTab: TabId =
+    activeTab === 'test' && !testControlsEnabled ? 'criteria' : activeTab;
+
+  useEffect(() => {
+    if (activeTab === 'test' && !testControlsEnabled) {
+      setActiveTab('criteria');
+    }
+  }, [activeTab, testControlsEnabled]);
 
   useEffect(() => {
     if (!user) {
-      document.title = 'Sign In · UW Housing Alerts';
+      document.title = showSignIn
+        ? 'Sign In · UW Housing Alerts'
+        : 'Browse · UW Housing Alerts';
     } else {
-      document.title = TAB_TITLES[activeTab];
+      document.title = TAB_TITLES[resolvedTab];
     }
-  }, [user, activeTab]);
+  }, [user, resolvedTab, showSignIn]);
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
     let nextIndex: number | null = null;
@@ -128,16 +151,32 @@ export function App() {
   };
 
   const handleResume = async () => {
-    setResuming(true);
+    setStatusBusy(true);
     try {
       const res = await api.resumeAccount();
-      setUser((prev) => (prev ? { ...prev, status: res.status } : prev));
+      setUser(res.user);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         clearClientSession('Session expired. Sign in again.');
+        setShowSignIn(true);
       }
     } finally {
-      setResuming(false);
+      setStatusBusy(false);
+    }
+  };
+
+  const handleResubscribe = async () => {
+    setStatusBusy(true);
+    try {
+      const res = await api.resubscribeAccount();
+      setUser(res.user);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearClientSession('Session expired. Sign in again.');
+        setShowSignIn(true);
+      }
+    } finally {
+      setStatusBusy(false);
     }
   };
 
@@ -153,6 +192,11 @@ export function App() {
     }
   };
 
+  const handleAccountDeleted = useCallback(() => {
+    clearClientSession();
+    setShowSignIn(false);
+  }, [clearClientSession]);
+
   const handleOpenOutboxEmail = useCallback((outboxId: string) => {
     setOutboxFocusId(outboxId);
     setActiveTab('outbox');
@@ -166,11 +210,58 @@ export function App() {
     );
   }
 
+  // Unauthenticated view: land directly on Browse, with 1-click Sign in
   if (!user || !criteria) {
-    return <SignInView initialNotice={authNotice} />;
+    if (showSignIn) {
+      return (
+        <SignInView
+          initialNotice={authNotice}
+          onBrowseListings={() => {
+            setAuthNotice(null);
+            setShowSignIn(false);
+          }}
+        />
+      );
+    }
+
+    return (
+      <div className="min-h-screen bg-[#fafafa] text-[#18181b] flex flex-col">
+        <a
+          href="#content"
+          className="visually-hidden fixed top-2 left-2 z-50 px-3 py-2 text-sm font-medium bg-[#18181b] text-white rounded-md"
+        >
+          Skip to content
+        </a>
+
+        <header className="bg-white border-b border-[#e4e4e7]">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+            <h1 className="text-sm font-semibold tracking-tight text-[#18181b]">
+              UW Housing Alerts
+            </h1>
+
+            <button
+              type="button"
+              onClick={() => setShowSignIn(true)}
+              className="min-h-[34px] px-3.5 py-1.5 text-xs font-medium text-white bg-[#18181b] hover:bg-[#27272a] rounded-md transition-colors cursor-pointer"
+            >
+              Sign in
+            </button>
+          </div>
+        </header>
+
+        <main
+          id="content"
+          tabIndex={-1}
+          className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6"
+        >
+          <BrowseTab mapTilesConfigured={config?.mapTilesConfigured} />
+        </main>
+      </div>
+    );
   }
 
-  const isPaused = user.status === 'paused' || user.status === 'unsubscribed';
+  const isUnsubscribed = user.unsubscribed || user.status === 'unsubscribed';
+  const isPaused = !isUnsubscribed && (user.paused || user.status === 'paused');
 
   return (
     <div className="min-h-screen bg-[#fafafa] text-[#18181b] flex flex-col">
@@ -209,7 +300,7 @@ export function App() {
                 className="flex items-center gap-1"
               >
                 {tabs.map((tab, idx) => {
-                  const selected = activeTab === tab.id;
+                  const selected = resolvedTab === tab.id;
                   return (
                     <button
                       key={tab.id}
@@ -224,7 +315,7 @@ export function App() {
                       tabIndex={selected ? 0 : -1}
                       onClick={() => setActiveTab(tab.id)}
                       onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                      className={`flex-1 sm:flex-none min-h-[36px] sm:min-h-[34px] px-2 sm:px-3 py-1.5 text-sm rounded-md transition-colors cursor-pointer ${
+                      className={`flex-1 sm:flex-none min-h-[36px] sm:min-h-[34px] px-2 sm:px-3 py-1.5 text-xs sm:text-sm rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                         selected
                           ? 'bg-[#f4f4f5] text-[#18181b] font-medium'
                           : 'text-[#71717a] hover:text-[#18181b]'
@@ -240,20 +331,33 @@ export function App() {
         </div>
       </header>
 
+      {isUnsubscribed && (
+        <div role="status" className="bg-[#f4f4f5] border-b border-[#e4e4e7]">
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3">
+            <span className="text-sm text-[#18181b]">Subscription canceled</span>
+            <button
+              type="button"
+              disabled={statusBusy}
+              onClick={() => void handleResubscribe()}
+              className="min-h-[32px] px-3 py-1 text-xs font-medium text-white bg-[#18181b] hover:bg-[#27272a] disabled:opacity-50 rounded-md transition-colors cursor-pointer"
+            >
+              {statusBusy ? 'Resubscribing…' : 'Resubscribe'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {isPaused && (
-        <div
-          role="status"
-          className="bg-[#f4f4f5] border-b border-[#e4e4e7]"
-        >
+        <div role="status" className="bg-[#f4f4f5] border-b border-[#e4e4e7]">
           <div className="max-w-5xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3">
             <span className="text-sm text-[#18181b]">Paused</span>
             <button
               type="button"
-              disabled={resuming}
+              disabled={statusBusy}
               onClick={() => void handleResume()}
               className="min-h-[32px] px-3 py-1 text-xs font-medium text-white bg-[#18181b] hover:bg-[#27272a] disabled:opacity-50 rounded-md transition-colors cursor-pointer"
             >
-              {resuming ? 'Resuming…' : 'Resume'}
+              {statusBusy ? 'Resuming…' : 'Resume'}
             </button>
           </div>
         </div>
@@ -262,17 +366,23 @@ export function App() {
       <main
         id="content"
         tabIndex={-1}
-        className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-6"
+        className={`flex-1 w-full mx-auto px-4 sm:px-6 py-6 ${
+          resolvedTab === 'browse' ? 'max-w-6xl' : 'max-w-5xl'
+        }`}
       >
-        {activeTab === 'criteria' && (
-          <div
-            id="panel-criteria"
-            role="tabpanel"
-            aria-labelledby="tab-criteria"
-          >
+        {resolvedTab === 'browse' && (
+          <div id="panel-browse" role="tabpanel" aria-labelledby="tab-browse">
+            <BrowseTab mapTilesConfigured={config?.mapTilesConfigured} />
+          </div>
+        )}
+
+        {resolvedTab === 'criteria' && (
+          <div id="panel-criteria" role="tabpanel" aria-labelledby="tab-criteria">
             <CriteriaTab
               initialCriteria={criteria}
               mutedBuildings={mutedBuildings}
+              userStatus={user.status}
+              testControlsEnabled={testControlsEnabled}
               onSaved={(updated, _preview, nextMuted) => {
                 setCriteria(updated);
                 setMutedBuildings(nextMuted);
@@ -283,26 +393,20 @@ export function App() {
                   prev ? { ...prev, muted_building_ids: nextIds } : prev,
                 );
               }}
+              onUserUpdated={(updatedUser) => setUser(updatedUser)}
+              onAccountDeleted={handleAccountDeleted}
             />
           </div>
         )}
 
-        {activeTab === 'test' && (
-          <div
-            id="panel-test"
-            role="tabpanel"
-            aria-labelledby="tab-test"
-          >
+        {resolvedTab === 'test' && testControlsEnabled && (
+          <div id="panel-test" role="tabpanel" aria-labelledby="tab-test">
             <TestAlertsTab onOpenOutboxEmail={handleOpenOutboxEmail} />
           </div>
         )}
 
-        {activeTab === 'outbox' && (
-          <div
-            id="panel-outbox"
-            role="tabpanel"
-            aria-labelledby="tab-outbox"
-          >
+        {resolvedTab === 'outbox' && (
+          <div id="panel-outbox" role="tabpanel" aria-labelledby="tab-outbox">
             <OutboxTab initialSelectedId={outboxFocusId} />
           </div>
         )}

@@ -4,7 +4,12 @@ import type {
   EmailType,
 } from '../../shared/types';
 import { generateId } from '../crypto';
-import { type Env, resolveEmailProviderMode } from '../env';
+import {
+  type CloudflareEmailAddress,
+  type CloudflareEmailMessageBuilder,
+  type Env,
+  resolveEmailProviderMode,
+} from '../env';
 import { safeFetch } from '../security/safeFetch';
 
 export interface OutgoingEmailInput {
@@ -215,7 +220,99 @@ const brevoProvider: EmailProviderAdapter = {
   },
 };
 
-const cloudflareEmailStubProvider: EmailProviderAdapter = {
+const DEFAULT_CLOUDFLARE_FROM: CloudflareEmailAddress = {
+  email: 'alerts@uw-housing.org',
+  name: 'UW Housing Alerts',
+};
+
+function isDisallowedCloudflareSenderEmail(email: string): boolean {
+  const lower = email.toLowerCase();
+  return lower === 'onboarding@resend.dev' || lower.endsWith('@example.com');
+}
+
+export function parseCloudflareFromAddress(env: Env): string | CloudflareEmailAddress {
+  const raw = (env.FROM_EMAIL ?? env.EMAIL_FROM ?? '').trim();
+  if (!raw) return DEFAULT_CLOUDFLARE_FROM;
+
+  const angleMatch = raw.match(/^(.*?)<([^<>\s@]+@[^<>\s@]+\.[^<>\s@]+)>$/);
+  if (angleMatch?.[2]) {
+    const email = angleMatch[2].trim();
+    if (isDisallowedCloudflareSenderEmail(email)) {
+      return DEFAULT_CLOUDFLARE_FROM;
+    }
+    const name = (angleMatch[1] ?? '').trim().replace(/^["']|["']$/g, '').trim();
+    return name ? { email, name } : email;
+  }
+
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) {
+    if (isDisallowedCloudflareSenderEmail(raw)) {
+      return DEFAULT_CLOUDFLARE_FROM;
+    }
+    return raw;
+  }
+
+  return DEFAULT_CLOUDFLARE_FROM;
+}
+
+/**
+ * Sanitizes custom email headers strictly per Cloudflare Email Service validation rules:
+ * - Only allowlists List-Unsubscribe, List-Unsubscribe-Post, and X-* headers.
+ * - Enforces that List-Unsubscribe contains only <https://...> or <mailto:...> URIs
+ *   (stripping http:// URIs which trigger E_HEADER_VALUE_INVALID).
+ * - Only emits List-Unsubscribe-Post: List-Unsubscribe=One-Click when an https://
+ *   List-Unsubscribe URI is present.
+ * - Returns undefined when no valid headers remain (omitting headers from payload).
+ */
+export function sanitizeCloudflareHeaders(
+  headers: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (!headers) return undefined;
+
+  const out: Record<string, string> = {};
+  let hasHttpsUnsubscribe = false;
+  let wantsOneClickPost = false;
+
+  for (const [rawKey, rawVal] of Object.entries(headers)) {
+    const key = rawKey.trim();
+    const val = typeof rawVal === 'string' ? rawVal.replace(/[\r\n]+/g, ' ').trim() : '';
+    if (!key || !val) continue;
+
+    const lowerKey = key.toLowerCase();
+    if (lowerKey === 'list-unsubscribe') {
+      const tokens = val
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean);
+      const validUris: string[] = [];
+      for (const tok of tokens) {
+        const inner = tok.startsWith('<') && tok.endsWith('>') ? tok.slice(1, -1).trim() : tok;
+        if (/^https:\/\/[^\s<>]+$/i.test(inner)) {
+          validUris.push(`<${inner}>`);
+          hasHttpsUnsubscribe = true;
+        } else if (/^mailto:[^\s<>@]+@[^\s<>@]+$/i.test(inner)) {
+          validUris.push(`<${inner}>`);
+        }
+      }
+      if (validUris.length > 0) {
+        out['List-Unsubscribe'] = validUris.join(', ');
+      }
+    } else if (lowerKey === 'list-unsubscribe-post') {
+      if (val === 'List-Unsubscribe=One-Click') {
+        wantsOneClickPost = true;
+      }
+    } else if (/^x-[a-z0-9-]+$/i.test(key)) {
+      out[key] = val;
+    }
+  }
+
+  if (wantsOneClickPost && hasHttpsUnsubscribe) {
+    out['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click';
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+const cloudflareEmailProvider: EmailProviderAdapter = {
   mode: 'cloudflare',
   async deliver(email, env) {
     if (!env.EMAIL) {
@@ -226,25 +323,46 @@ const cloudflareEmailStubProvider: EmailProviderAdapter = {
           'Cloudflare send_email binding is not enabled yet (requires custom domain in wrangler.jsonc)',
       };
     }
+
+    const payload: CloudflareEmailMessageBuilder = {
+      from: parseCloudflareFromAddress(env),
+      to: email.recipientEmail,
+      subject: email.subject,
+      html: email.htmlBody,
+      text: email.textBody,
+    };
+    const sanitizedHeaders = sanitizeCloudflareHeaders(email.headers);
+    if (sanitizedHeaders) {
+      payload.headers = sanitizedHeaders;
+    }
+
     try {
-      await env.EMAIL.send({
-        from: env.FROM_EMAIL || 'alerts@example.com',
-        to: email.recipientEmail,
-        subject: email.subject,
-        html: email.htmlBody,
-        text: email.textBody,
-        headers: email.headers,
-      });
+      const res = await env.EMAIL.send(payload);
+      const realMessageId =
+        res && typeof res === 'object' && typeof res.messageId === 'string' && res.messageId.trim()
+          ? res.messageId.trim()
+          : null;
+
       return {
         deliveryStatus: 'sent',
-        providerMessageId: generateId('cfmail'),
+        providerMessageId: realMessageId ?? generateId('cfmail'),
         errorMsg: null,
       };
     } catch (err) {
+      const cfCode =
+        err &&
+        typeof err === 'object' &&
+        'code' in err &&
+        typeof (err as { code?: unknown }).code === 'string' &&
+        (err as { code: string }).code.trim()
+          ? (err as { code: string }).code.trim()
+          : null;
+      const baseMsg = err instanceof Error ? err.message : 'Cloudflare Email send failed';
+      const formatted = cfCode ? `[${cfCode}] ${baseMsg}` : baseMsg;
       return {
         deliveryStatus: 'failed',
         providerMessageId: null,
-        errorMsg: err instanceof Error ? err.message.slice(0, 240) : 'Cloudflare Email send failed',
+        errorMsg: formatted.slice(0, 240),
       };
     }
   },
@@ -253,7 +371,7 @@ const cloudflareEmailStubProvider: EmailProviderAdapter = {
 function getProvider(mode: EmailProviderMode): EmailProviderAdapter {
   if (mode === 'brevo') return brevoProvider;
   if (mode === 'resend') return resendProvider;
-  if (mode === 'cloudflare') return cloudflareEmailStubProvider;
+  if (mode === 'cloudflare') return cloudflareEmailProvider;
   return outboxOnlyProvider;
 }
 

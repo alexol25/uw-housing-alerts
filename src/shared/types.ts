@@ -173,6 +173,76 @@ export interface MutedBuilding {
   address: string;
 }
 
+export type PublicPricingMode = 'all' | 'whole_unit' | 'per_bed';
+export type PublicMoveInPreset = 'any' | 'next_30d' | 'winter' | 'spring' | 'summer' | 'fall';
+export type PublicPublishedPreset = 'any' | 'last_week' | 'last_month' | 'custom';
+export type PublicListingsSort =
+  | 'price_asc'
+  | 'price_desc'
+  | 'distance_asc'
+  | 'distance_desc'
+  | 'published_desc'
+  | 'published_asc'
+  | 'newest'
+  | 'oldest';
+export type PublicListingSort = PublicListingsSort;
+
+export interface PublicListingItem {
+  id: string;
+  building_id: string;
+  building_name: string | null;
+  title: string;
+  address: string;
+  lat: number;
+  lng: number;
+  micro_zone: MicroZone;
+  micro_zone_label: string;
+  crosses_i5: boolean;
+  crosses_water: boolean;
+  distance_miles: number;
+  walk_mins_est: number;
+  source_id: string;
+  source_name: string;
+  listing_url: string;
+  granularity: ListingGranularity;
+  unit_number: string | null;
+  housing_type: HousingType;
+  pricing_basis: PricingBasis;
+  effective_rent: number | null;
+  rent_min: number | null;
+  rent_max: number | null;
+  rent_per_bed_min: number | null;
+  beds_min: number | null;
+  beds_max: number | null;
+  baths_min: number | null;
+  sqft_min: number | null;
+  sqft_max: number | null;
+  available_date: string | null;
+  academic_year_tag: string | null;
+  is_mfte: TriState;
+  furnished: TriState;
+  laundry: LaundryState;
+  cats_ok: TriState;
+  dogs_ok: TriState;
+  parking: TriState;
+  utilities_included: TriState;
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+export interface PublicListingsResponse {
+  total: number;
+  totalActive: number;
+  limit: number;
+  offset: number;
+  anchorId: CampusAnchorId;
+  listings: PublicListingItem[];
+  facets: {
+    wholeUnitCount: number;
+    perBedCount: number;
+  };
+}
+
 export interface MatchResult {
   listing: ListingWithBuilding;
   tier: MatchTier;

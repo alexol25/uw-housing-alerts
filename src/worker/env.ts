@@ -6,6 +6,21 @@ export interface ScrapeQueueMessage {
   requestedAt: string;
 }
 
+export interface CloudflareEmailAddress {
+  email: string;
+  name: string;
+}
+
+export interface CloudflareEmailMessageBuilder {
+  from: string | CloudflareEmailAddress;
+  to: string | CloudflareEmailAddress | (string | CloudflareEmailAddress)[];
+  subject: string;
+  html?: string;
+  text?: string;
+  replyTo?: string | CloudflareEmailAddress;
+  headers?: Record<string, string>;
+}
+
 export interface Env {
   DB: D1Database;
   SCRAPE_QUEUE?: Queue<ScrapeQueueMessage>;
@@ -27,10 +42,12 @@ export interface Env {
   BREVO_SENDER_EMAIL?: string;
   RESEND_API_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
+  CARTO_API_KEY?: string;
+  TEST_ALERTS_ALLOWED_EMAILS?: string;
 
-  // Optional V1 Cloudflare Email Sending binding (disabled until custom domain is added)
+  // Cloudflare Email Service (`send_email`) binding (enabled on custom-domain cutover)
   EMAIL?: {
-    send(message: unknown): Promise<void>;
+    send(message: CloudflareEmailMessageBuilder): Promise<{ messageId?: string } | void>;
   };
 }
 
@@ -88,5 +105,30 @@ export function resolveEmailProviderMode(env: Env): EmailProviderMode {
 }
 
 export function isTestControlsEnabled(env: Env): boolean {
-  return env.ENABLE_TEST_CONTROLS !== 'false';
+  return env.ENABLE_TEST_CONTROLS === 'true';
+}
+
+/**
+ * Fail-closed access control for Test Alerts endpoints & UI tab.
+ * Requires ENABLE_TEST_CONTROLS === 'true' AND an exact lowercase match
+ * against the comma-separated TEST_ALERTS_ALLOWED_EMAILS secret.
+ */
+export function isTestAlertsAllowed(env: Env, email?: string | null): boolean {
+  if (!isTestControlsEnabled(env)) return false;
+  const normalizedEmail = email?.trim().toLowerCase();
+  if (!normalizedEmail) return false;
+
+  const rawAllowlist = env.TEST_ALERTS_ALLOWED_EMAILS;
+  if (!rawAllowlist || !rawAllowlist.trim()) return false;
+
+  const allowed = rawAllowlist
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+
+  return allowed.includes(normalizedEmail);
+}
+
+export function isMapTilesConfigured(env: Env): boolean {
+  return Boolean(env.CARTO_API_KEY && env.CARTO_API_KEY.trim().length > 0);
 }

@@ -1,13 +1,5 @@
 -- Allow 'brevo' in email_outbox_log.delivery_mode CHECK constraint
--- D1 runs migrations in an implicit transaction with foreign keys always enforced
--- (PRAGMA foreign_keys = OFF is ignored). Detach nullable notifications_sent.outbox_id
--- links temporarily so DROP TABLE email_outbox_log incurs zero FK violations, then restore them.
-PRAGMA defer_foreign_keys = ON;
-
-CREATE TABLE _tmp_notif_outbox_links AS
-SELECT id, outbox_id FROM notifications_sent WHERE outbox_id IS NOT NULL;
-
-UPDATE notifications_sent SET outbox_id = NULL WHERE outbox_id IS NOT NULL;
+PRAGMA foreign_keys = OFF;
 
 CREATE TABLE email_outbox_log_new (
   id TEXT PRIMARY KEY,
@@ -42,8 +34,5 @@ DROP TABLE email_outbox_log;
 ALTER TABLE email_outbox_log_new RENAME TO email_outbox_log;
 CREATE INDEX IF NOT EXISTS idx_outbox_user_created ON email_outbox_log(user_id, created_at DESC);
 
-UPDATE notifications_sent
-SET outbox_id = (SELECT t.outbox_id FROM _tmp_notif_outbox_links t WHERE t.id = notifications_sent.id)
-WHERE id IN (SELECT id FROM _tmp_notif_outbox_links);
+PRAGMA foreign_keys = ON;
 
-DROP TABLE _tmp_notif_outbox_links;

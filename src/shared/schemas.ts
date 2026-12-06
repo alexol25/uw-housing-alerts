@@ -175,3 +175,144 @@ export const muteBuildingSchema = z.object({
 export const unmuteBuildingSchema = z.object({
   buildingId: z.string().min(1).max(120),
 });
+
+const optionalQueryInt = (min: number, max: number) =>
+  z.preprocess(
+    (v) => (v === undefined || v === null || v === '' ? null : Number(v)),
+    z.number().int().min(min).max(max).nullable(),
+  );
+
+const optionalQueryFloat = (min: number, max: number) =>
+  z.preprocess(
+    (v) => (v === undefined || v === null || v === '' ? null : Number(v)),
+    z.number().min(min).max(max).nullable(),
+  );
+
+const queryBool = (defaultValue: boolean) =>
+  z.preprocess((v) => {
+    if (v === undefined || v === null || v === '') return defaultValue;
+    if (typeof v === 'boolean') return v;
+    const s = String(v).trim().toLowerCase();
+    if (s === '1' || s === 'true') return true;
+    if (s === '0' || s === 'false') return false;
+    return v;
+  }, z.boolean());
+
+const csvEnumList = <T extends readonly [string, ...string[]]>(allowed: T) =>
+  z.preprocess(
+    (v) => {
+      if (v === undefined || v === null || v === '') return [];
+      if (Array.isArray(v)) return v.map((item) => String(item).trim()).filter(Boolean);
+      return String(v)
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean);
+    },
+    z.array(z.enum(allowed)).max(20),
+  );
+
+function isValidCalendarDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
+const optionalCalendarDate = z.preprocess(
+  (v) => (v === undefined || v === null || String(v).trim() === '' ? null : String(v).trim()),
+  z
+    .string()
+    .refine(isValidCalendarDate, 'Must be a valid calendar date (YYYY-MM-DD)')
+    .nullable(),
+);
+
+export const publicListingsQuerySchema = z
+  .object({
+    pricing_mode: z.enum(['all', 'whole_unit', 'per_bed']).optional().default('all'),
+    min_rent: optionalQueryInt(0, 25000).default(null),
+    max_rent: optionalQueryInt(0, 25000).default(null),
+    housing_types: csvEnumList(HOUSING_TYPES).default([]),
+    anchor_id: z.preprocess(
+      (v) => {
+        if (v === undefined || v === null || v === '' || v === 'uw_red_square') {
+          return 'red_square';
+        }
+        return v;
+      },
+      z.enum(CAMPUS_ANCHOR_IDS),
+    ),
+    max_distance_miles: optionalQueryFloat(0.1, 5.0).default(null),
+    move_in_preset: z
+      .enum(['any', 'next_30d', 'winter', 'spring', 'summer', 'fall'])
+      .optional()
+      .default('any'),
+    published_preset: z
+      .enum(['any', 'last_week', 'last_month', 'custom'])
+      .optional()
+      .default('any'),
+    published_from: optionalCalendarDate.default(null),
+    published_to: optionalCalendarDate.default(null),
+    laundry: z.enum(['any', 'in_building', 'in_unit']).optional().default('any'),
+    furnished: z.enum(['any', 'required', 'unfurnished_only']).optional().default('any'),
+    cats_ok: queryBool(false),
+    dogs_ok: queryBool(false),
+    ac_required: queryBool(false),
+    parking_required: queryBool(false),
+    include_mfte: queryBool(true),
+    include_call_for_price: queryBool(true),
+    excluded_micro_zones: csvEnumList(MICRO_ZONES).default([]),
+    q: z.preprocess(
+      (v) => (v === undefined || v === null ? '' : String(v).trim()),
+      z.string().max(100),
+    ),
+    sort: z.preprocess(
+      (v) => {
+        if (v === undefined || v === null || v === '') return 'price_asc';
+        if (v === 'newest') return 'published_desc';
+        if (v === 'oldest') return 'published_asc';
+        return v;
+      },
+      z.enum([
+        'price_asc',
+        'price_desc',
+        'distance_asc',
+        'distance_desc',
+        'published_desc',
+        'published_asc',
+      ]),
+    ),
+    limit: z.preprocess(
+      (v) => (v === undefined || v === null || v === '' ? 50 : Number(v)),
+      z.number().int().min(1).max(500),
+    ),
+    offset: z.preprocess(
+      (v) => (v === undefined || v === null || v === '' ? 0 : Number(v)),
+      z.number().int().min(0).max(5000),
+    ),
+  })
+  .superRefine((d, ctx) => {
+    if (d.min_rent != null && d.max_rent != null && d.min_rent > d.max_rent) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'min_rent cannot exceed max_rent',
+        path: ['min_rent'],
+      });
+    }
+    if (d.published_from != null && d.published_to != null && d.published_from > d.published_to) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'published_from cannot be after published_to',
+        path: ['published_from'],
+      });
+    }
+  });
+
+export type PublicListingsQuery = z.infer<typeof publicListingsQuerySchema>;

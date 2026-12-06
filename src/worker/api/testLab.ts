@@ -1,4 +1,4 @@
-import type { Hono } from 'hono';
+import type { Hono, MiddlewareHandler } from 'hono';
 import {
   resetAlertsRequestSchema,
   runScrapeRequestSchema,
@@ -14,7 +14,7 @@ import type {
 } from '../../shared/types';
 import {
   type Env,
-  isTestControlsEnabled,
+  isTestAlertsAllowed,
   resolveEmailProviderMode,
 } from '../env';
 import {
@@ -43,8 +43,19 @@ export function registerTestLabAndOutboxRoutes(
     keyPrefix: 'test_scrape',
   });
 
-  // GET /api/sources/health — Scrape health across all 9 direct sources
-  app.get('/api/sources/health', requireAuth, async (c) => {
+  const requireTestAlertsAccess: MiddlewareHandler<{
+    Bindings: Env;
+    Variables: AppVariables;
+  }> = async (c, next) => {
+    const user = c.get('user');
+    if (!user || !isTestAlertsAllowed(c.env, user.email)) {
+      return c.json({ error: 'Forbidden' }, 403);
+    }
+    await next();
+  };
+
+  // GET /api/sources/health — Scrape health across all 9 direct sources (Test Alerts allowlist only)
+  app.get('/api/sources/health', requireAuth, requireTestAlertsAccess, async (c) => {
     const sourcesRes = await c.env.DB.prepare(
       'SELECT * FROM sources ORDER BY id ASC',
     ).all<SourceRecord>();
@@ -181,14 +192,8 @@ export function registerTestLabAndOutboxRoutes(
     return c.json({ email: detail });
   });
 
-  // Guard helper for Staged Testing Lab endpoints
-  const ensureTestControls = (env: Env): boolean => isTestControlsEnabled(env);
-
   // GET /api/test/status — Staged testing pool telemetry for current user
-  app.get('/api/test/status', requireAuth, async (c) => {
-    if (!ensureTestControls(c.env)) {
-      return c.json({ error: 'Testing controls are disabled' }, 403);
-    }
+  app.get('/api/test/status', requireAuth, requireTestAlertsAccess, async (c) => {
     const user = c.get('user')!;
     const criteria = await ensureUserCriteria(c.env.DB, user.id);
     const preview = await computeCriteriaPreview(c.env.DB, criteria, user);
@@ -215,10 +220,7 @@ export function registerTestLabAndOutboxRoutes(
   });
 
   // POST /api/test/settings — Toggle staged mode or update batch size
-  app.post('/api/test/settings', requireAuth, requireCsrf, async (c) => {
-    if (!ensureTestControls(c.env)) {
-      return c.json({ error: 'Testing controls are disabled' }, 403);
-    }
+  app.post('/api/test/settings', requireAuth, requireTestAlertsAccess, requireCsrf, async (c) => {
     const user = c.get('user')!;
     let body: unknown;
     try {
@@ -262,10 +264,7 @@ export function registerTestLabAndOutboxRoutes(
   });
 
   // POST /api/test/send-initial-alert — Sends first staged_batch_size (3) real matching listings
-  app.post('/api/test/send-initial-alert', requireAuth, requireCsrf, async (c) => {
-    if (!ensureTestControls(c.env)) {
-      return c.json({ error: 'Testing controls are disabled' }, 403);
-    }
+  app.post('/api/test/send-initial-alert', requireAuth, requireTestAlertsAccess, requireCsrf, async (c) => {
     const user = c.get('user')!;
     const criteria = await ensureUserCriteria(c.env.DB, user.id);
 
@@ -296,10 +295,7 @@ export function registerTestLabAndOutboxRoutes(
   });
 
   // POST /api/test/simulate-new-listings — Promotes next N held-back real listings & sends incremental alert
-  app.post('/api/test/simulate-new-listings', requireAuth, requireCsrf, async (c) => {
-    if (!ensureTestControls(c.env)) {
-      return c.json({ error: 'Testing controls are disabled' }, 403);
-    }
+  app.post('/api/test/simulate-new-listings', requireAuth, requireTestAlertsAccess, requireCsrf, async (c) => {
     const user = c.get('user')!;
     const criteria = await ensureUserCriteria(c.env.DB, user.id);
 
@@ -330,10 +326,7 @@ export function registerTestLabAndOutboxRoutes(
   });
 
   // POST /api/test/run-scrape — On-demand live scrape (single source or all enabled sources)
-  app.post('/api/test/run-scrape', requireAuth, requireCsrf, scrapeRateLimit, async (c) => {
-    if (!ensureTestControls(c.env)) {
-      return c.json({ error: 'Testing controls are disabled' }, 403);
-    }
+  app.post('/api/test/run-scrape', requireAuth, requireTestAlertsAccess, requireCsrf, scrapeRateLimit, async (c) => {
 
     let body: unknown = {};
     try {
@@ -396,10 +389,7 @@ export function registerTestLabAndOutboxRoutes(
   });
 
   // POST /api/test/reset-alerts — Clears current user's notifications_sent (and optionally outbox)
-  app.post('/api/test/reset-alerts', requireAuth, requireCsrf, async (c) => {
-    if (!ensureTestControls(c.env)) {
-      return c.json({ error: 'Testing controls are disabled' }, 403);
-    }
+  app.post('/api/test/reset-alerts', requireAuth, requireTestAlertsAccess, requireCsrf, async (c) => {
     const user = c.get('user')!;
 
     let clearOutbox = false;

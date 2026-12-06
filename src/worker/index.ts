@@ -1,16 +1,27 @@
 import { Hono } from 'hono';
 import { createAuthRoutes, registerMeRoute } from './api/auth';
 import { createCriteriaRoutes } from './api/criteria';
+import { registerPublicListingsRoutes } from './api/listings';
 import { type AppVariables, attachSession } from './api/session';
 import { registerTestLabAndOutboxRoutes } from './api/testLab';
+import { registerTileProxyRoutes } from './api/tiles';
 import { registerUnsubscribeRoutes } from './api/unsubscribe';
-import { type Env, type ScrapeQueueMessage, resolveEmailProviderMode } from './env';
+import {
+  type Env,
+  type ScrapeQueueMessage,
+  isMapTilesConfigured,
+  resolveEmailProviderMode,
+} from './env';
 import { runDailyDigestForAllUsers } from './pipeline/digestRunner';
 import { runAllEnabledSourcesScrape, runSingleSourceScrape } from './pipeline/scrapeRunner';
 
-const ALLOWED_METHODS = new Set(['GET', 'POST', 'PUT', 'HEAD', 'OPTIONS']);
+const ALLOWED_METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS']);
 
-export function createApp() {
+export interface CreateAppOptions {
+  tileFetchImpl?: typeof fetch;
+}
+
+export function createApp(options: CreateAppOptions = {}) {
   const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
   // Global security headers & method allow-list
@@ -26,7 +37,10 @@ export function createApp() {
     c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
     c.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
 
-    if (c.req.path.startsWith('/api/')) {
+    if (
+      c.req.path.startsWith('/api/') &&
+      !(c.req.path.startsWith('/api/tiles/') && c.res.status === 200)
+    ) {
       c.header('Cache-Control', 'no-store');
     }
   });
@@ -44,14 +58,17 @@ export function createApp() {
       c.header('Vary', 'Origin');
     }
     if (c.req.method === 'OPTIONS') {
-      c.header('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+      c.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
       c.header('Access-Control-Allow-Headers', 'Content-Type, X-CSRF-Token');
       return c.body(null, 204);
     }
     await next();
   });
 
-  // Attach user session on all /api/* routes
+  // Register CARTO map tile proxy BEFORE attachSession so tile loads never query D1
+  registerTileProxyRoutes(app, { fetchImpl: options.tileFetchImpl });
+
+  // Attach user session on remaining /api/* routes
   app.use('/api/*', attachSession);
 
   // Public health check
@@ -60,12 +77,14 @@ export function createApp() {
       ok: true,
       service: 'uw-housing',
       emailProviderMode: resolveEmailProviderMode(c.env),
+      mapTilesConfigured: isMapTilesConfigured(c.env),
     }),
   );
 
   // Register route modules
   app.route('/api/auth', createAuthRoutes());
   registerMeRoute(app);
+  registerPublicListingsRoutes(app);
   app.route('/api/criteria', createCriteriaRoutes());
   registerUnsubscribeRoutes(app);
   registerTestLabAndOutboxRoutes(app);
@@ -145,7 +164,7 @@ export default {
       );
     } else if (ptHour === 8) {
       // 8:00 AM PT — Dispatch daily digests (staged-aware + 5x blast guard)
-      const baseUrl = env.APP_URL || 'https://uw-housing.wa-civic.workers.dev';
+      const baseUrl = env.APP_URL || 'https://uw-housing.org';
       ctx.waitUntil(runDailyDigestForAllUsers(env, baseUrl));
     }
   },
